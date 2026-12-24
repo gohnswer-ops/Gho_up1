@@ -1,0 +1,85 @@
+name: Ghost Caffee Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify Ghost Caffee APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-provider: basic
+
+      - name: Verify repository root and Kotlin configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Repository root: $(pwd)"
+          test -f settings.gradle
+          test -f build.gradle
+          test -f app/build.gradle
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/java/com/ghostcaffee/app/MainActivity.kt
+          grep -q "org.jetbrains.kotlin.android" build.gradle
+          grep -q "org.jetbrains.kotlin.plugin.compose" build.gradle
+          grep -q "org.jetbrains.kotlin.android" app/build.gradle
+          grep -q "org.jetbrains.kotlin.plugin.compose" app/build.gradle
+          grep -q "com.ghostcaffee.app" app/build.gradle
+          echo "Project root and required Kotlin/Compose plugins are present."
+
+      - name: Show toolchain
+        run: |
+          java -version
+          gradle --version
+
+      - name: Build Debug APK
+        run: gradle --no-daemon :app:assembleDebug --stacktrace
+
+      - name: Verify MainActivity is inside the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          echo "Checking: $APK"
+          FOUND="false"
+          while IFS= read -r DEX; do
+            if unzip -p "$APK" "$DEX" | strings | grep -Fq 'Lcom/ghostcaffee/app/MainActivity;'; then
+              FOUND="true"
+              break
+            fi
+          done < <(unzip -Z1 "$APK" | grep -E '^classes([0-9]+)?\.dex$')
+          if [ "$FOUND" != "true" ]; then
+            echo "::error::MainActivity was not found in APK DEX files. Refusing to publish this APK."
+            exit 1
+          fi
+          echo "Verified: com.ghostcaffee.app.MainActivity is packaged."
+
+      - name: Upload verified APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostCaffee-7.7.6-Verified-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
